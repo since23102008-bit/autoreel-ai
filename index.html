@@ -112,6 +112,7 @@ input[type=range]{width:100%;accent-color:var(--violet);margin:6px 0 2px}
 .progress-head span{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}
 .progress{height:8px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden}
 .progress-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,var(--violet),var(--cyan));transition:width .25s linear}
+.fps{float:left;font-size:10.5px;color:#8ce9c4;background:rgba(52,211,153,.10);border:1px solid rgba(52,211,153,.2);border-radius:999px;padding:1px 7px}
 .progress-sub{font-size:11.5px;color:var(--muted2);margin-top:8px;font-variant-numeric:tabular-nums}
 .steps{list-style:none;margin:18px 0 0;padding:0;display:flex;flex-direction:column;gap:9px}
 .steps li{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted2)}
@@ -267,7 +268,7 @@ input[type=range]{width:100%;accent-color:var(--violet);margin:6px 0 2px}
       <span id="progressPct">0%</span>
     </div>
     <div class="progress"><div class="progress-fill" id="progressFill"></div></div>
-    <div class="progress-sub" id="progressSub">—</div>
+    <div class="progress-sub"><span id="progressSub">—</span> <span id="fpsBadge" class="fps">—</span></div>
 
     <ul class="steps" id="stepList"></ul>
     <div class="notice" id="produceLog" hidden></div>
@@ -321,12 +322,32 @@ input[type=range]{width:100%;accent-color:var(--violet);margin:6px 0 2px}
     <div id="providerCards"></div>
 
     <div class="section-label">التعليق الصوتي</div>
+    <div class="seg" id="ttsSeg">
+      <button data-val="device" class="active" type="button">صوت الجهاز</button>
+      <button data-val="easyvoice" type="button">EasyVoice (عبر وسيط)</button>
+    </div>
+    <div id="cloudTtsBox" hidden>
+      <label class="field-label" for="proxyInput" style="margin-top:12px">رابط الوسيط (Cloudflare Worker)</label>
+      <input type="text" id="proxyInput" placeholder="https://autoreel-tts.اسمك.workers.dev" autocomplete="off" spellcheck="false">
+      <label class="field-label" for="evVoice" style="margin-top:10px">الصوت</label>
+      <select id="evVoice">
+        <option value="ar_m1" selected>ar_m1 — صوت رجالي</option>
+        <option value="ar_f1">ar_f1 — صوت نسائي</option>
+      </select>
+      <label class="field-label" for="evSpeed" style="margin-top:10px">سرعة الكلام: <span id="evSpeedVal">1.0</span>×</label>
+      <input type="range" id="evSpeed" min="0.6" max="1.6" step="0.05" value="1">
+      <button class="ghost" id="btnTestCloud" type="button">اختبر الصوت</button>
+      <p class="hint">المفتاح مش بيتخزن في المتصفح: بيتحفظ كـsecret جوّه الوسيط. لو الوسيط رجّع خطأ أو خلص الحد، التحويل لصوت الجهاز تلقائي.</p>
+      <div id="cloudTestOut"></div>
+    </div>
+    <div id="deviceBox">
     <label class="field-label" for="voiceSelect">صوت الجهاز</label>
     <select id="voiceSelect"></select>
     <label class="field-label" for="rateInput" style="margin-top:12px">سرعة القراءة: <span id="rateVal">0.95</span>×</label>
     <input type="range" id="rateInput" min="0.7" max="1.4" step="0.05" value="0.95">
     <button class="ghost" id="btnTestVoice" type="button">تجربة الصوت</button>
     <p class="hint" id="voiceHint">—</p>
+    </div>
     <p class="hint">الصوت من محرك الجهاز — بدون حد وبدون تكلفة، والجودة حسب الأصوات المثبتة على تليفونك. المتصفح مش بيسمح بتسجيل صوت محرك الجهاز جوّه الملف، فالتعليق بيتقرأ أثناء التسجيل والمعاينة، والملف المصدَّر فيديو.</p>
 
     <div class="section-label">ستايل متقدم</div>
@@ -440,7 +461,8 @@ const DEFAULTS = {
   narration: true,
   rate: 0.95,
   voice: '',
-  style: { preset: 'nightgold', font: 'tajawal', sceneMode: '3d', tone: 'calm' }
+  style: { preset: 'nightgold', font: 'tajawal', sceneMode: '3d', tone: 'calm' },
+  tts: { provider: 'device', proxy: '', voice: 'ar_m1', speed: 1 }
 };
 function loadSettings() {
   try {
@@ -449,6 +471,7 @@ function loadSettings() {
     const s = JSON.parse(raw);
     const out = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), s, { keys: Object.assign({}, DEFAULTS.keys, s.keys || {}) });
     out.style = Object.assign({}, DEFAULTS.style, s.style || {});
+    out.tts = Object.assign({}, DEFAULTS.tts, s.tts || {});
     return out;
   } catch (e) { return JSON.parse(JSON.stringify(DEFAULTS)); }
 }
@@ -1399,6 +1422,8 @@ TTS.load();
    التسجيل والتصدير
    ================================================================== */
 const MIME_CANDIDATES = [
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1,mp4a.40.2',
   'video/mp4;codecs=avc1.42E01E',
   'video/mp4;codecs=avc1',
   'video/mp4',
@@ -1447,6 +1472,48 @@ function fitDuration(scenes, target) {
 }
 
 /* ==================================================================
+   EasyVoice عبر وسيط (المفتاح جوّه الوسيط، مش في المتصفح)
+   ================================================================== */
+async function fetchSceneAudio(text, voice, speed) {
+  const proxy = (settings.tts.proxy || '').trim().replace(/\/+$/, '');
+  if (!proxy) throw new Error('مفيش رابط وسيط محفوظ');
+  const r = await fetch(proxy, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, voice, speed })
+  });
+  if (!r.ok) {
+    let msg = 'خطأ ' + r.status;
+    try { const j = await r.json(); msg = (j.error && (j.error.message || j.error)) || j.message || msg; } catch (e) { }
+    throw new Error(msg);
+  }
+  const ab = await r.arrayBuffer();
+  if (!ab.byteLength) throw new Error('الوسيط رجّع ملف فاضي');
+  return ab;
+}
+
+async function prepareNarration(scenes, log) {
+  const actx = new (window.AudioContext || window.webkitAudioContext)();
+  try { await actx.resume(); } catch (e) { }
+  const buffers = [];
+  for (let i = 0; i < scenes.length; i++) {
+    log('توليد الصوت ' + (i + 1) + '/' + scenes.length);
+    const ab = await fetchSceneAudio(scenes[i].narration || scenes[i].text, settings.tts.voice || 'ar_m1', Number(settings.tts.speed) || 1);
+    const buf = await actx.decodeAudioData(ab.slice(0));
+    buffers.push(buf);
+  }
+  return { actx, buffers };
+}
+
+function wordTimesFor(text, dur) {
+  const words = String(text).trim().split(/\s+/).filter(Boolean);
+  const w = words.map(x => Math.max(3, stripTashkeel(x).length) + 1.4);
+  const sum = w.reduce((a, b) => a + b, 0) || 1;
+  let acc = 0;
+  return w.map(x => { const t = (acc / sum) * Math.max(0.4, dur - 0.12); acc += x; return t; });
+}
+
+/* ==================================================================
    الإنتاج
    ================================================================== */
 async function createVideo() {
@@ -1480,7 +1547,24 @@ async function createVideo() {
     state.analysis = result;
 
     setStep(0, 'done'); setStep(1, 'active');
-    fitDuration(result.scenes, Number(settings.duration) || 30);
+
+    let narr = null;
+    if (settings.tts.provider === 'easyvoice' && (settings.tts.proxy || '').trim()) {
+      try {
+        narr = await prepareNarration(result.scenes, msg => { $('#progressSub').textContent = msg; });
+      } catch (e) {
+        notes.push('EasyVoice: ' + (e && e.message ? e.message : 'فشل') + ' — التحويل لصوت الجهاز');
+        narr = null;
+      }
+    }
+    if (narr) {
+      result.scenes.forEach((sc, i) => {
+        sc.duration = Math.max(2.6, narr.buffers[i].duration + 0.5);
+        sc.wordRel = wordTimesFor(sc.narration || sc.text, narr.buffers[i].duration);
+      });
+    } else {
+      fitDuration(result.scenes, Number(settings.duration) || 30);
+    }
     await sleep(60);
     setStep(1, 'done'); setStep(2, 'active');
     await sleep(40);
@@ -1509,8 +1593,9 @@ async function createVideo() {
 
     // قياس أداء سريع: لو 1080p بطيء على الجهاز، ننزل 720p ونقول للمستخدم
     const t0b = performance.now();
-    for (let i = 0; i < 8; i++) renderer.renderAt(i * 0.31);
-    const msPerFrame = (performance.now() - t0b) / 8;
+    const glc = renderer.three && renderer.three.renderer.getContext();
+    for (let i = 0; i < 6; i++) { renderer.renderAt(i * 0.31); if (glc && glc.finish) glc.finish(); }
+    const msPerFrame = (performance.now() - t0b) / 6;
     if (msPerFrame > 34 && q === '1080') {
       renderer.dispose();
       q = '720';
@@ -1531,7 +1616,12 @@ async function createVideo() {
     $('#progressStage').textContent = STEP_DEFS[4];
     $('#progressSub').textContent = result.scenes.length + ' مشاهد · ' + size.W + '×' + size.H;
 
-    const stream = canvas.captureStream(30);
+    const vStream = canvas.captureStream(30);
+    let stream = vStream, audioDest = null;
+    if (narr) {
+      audioDest = narr.actx.createMediaStreamDestination();
+      stream = new MediaStream([...vStream.getVideoTracks(), ...audioDest.stream.getAudioTracks()]);
+    }
     const bitrate = q === '1080' ? 12000000 : 6000000;
     try { rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitrate }); }
     catch (e) { rec = new MediaRecorder(stream); }
@@ -1545,15 +1635,27 @@ async function createVideo() {
     const total = renderer.total;
     const t0 = performance.now();
 
+    if (narr && audioDest) {
+      const base = narr.actx.currentTime + 0.10;
+      narr.sources = narr.buffers.map((buf, i) => {
+        const src = narr.actx.createBufferSource();
+        src.buffer = buf;
+        src.connect(audioDest);
+        try { src.connect(narr.actx.destination); } catch (e) { }
+        src.start(base + renderer.timeline[i].start);
+        return src;
+      });
+    }
+
     /* ---------- 6: التعليق الصوتي ---------- */
     const wantVoice = settings.narration;
     const hasAr = TTS.arabic().length > 0;
-    if (wantVoice && TTS.supported && !hasAr) {
+    if (wantVoice && !narr && TTS.supported && !hasAr) {
       const el = $('#produceLog');
       el.hidden = false;
       el.innerHTML = (el.innerHTML || '') + '<div>⚠️ مفيش صوت عربي مثبت على الجهاز — الفيديو هيتسجل بدون تعليق.</div>';
     }
-    const useTts = wantVoice && TTS.supported && hasAr;
+    const useTts = wantVoice && !narr && TTS.supported && hasAr;
     if (useTts) {
       renderer.timeline.forEach((item, idx) => {
         ttsTimers.push(setTimeout(() => {
@@ -1572,9 +1674,17 @@ async function createVideo() {
     } else setStep(5, 'done');
 
     /* ---------- رسم في الوقت الفعلي ---------- */
+    let fpsCount = 0, fpsLast = performance.now();
     await new Promise(resolve => {
       const loop = () => {
         if (state.cancelled) { resolve(); return; }
+        fpsCount++;
+        const nowMs = performance.now();
+        if (nowMs - fpsLast >= 1000) {
+          const fps = Math.round(fpsCount * 1000 / (nowMs - fpsLast));
+          $('#fpsBadge').textContent = fps + ' إطار/ث';
+          fpsCount = 0; fpsLast = nowMs;
+        }
         const t = (performance.now() - t0) / 1000;
         try { renderer.renderAt(Math.min(t, total)); } catch (e) { console.error(e); }
         const pct = clamp(t / total, 0, 1);
@@ -1600,12 +1710,14 @@ async function createVideo() {
     state.recording = false;
     stream.getTracks().forEach(t => t.stop());
 
+    if (narr && narr.sources) narr.sources.forEach(s2 => { try { s2.stop(); } catch (e) { } });
     if (state.cancelled) { setView('input'); return; }
 
     const type = mime.split(';')[0];
     const blob = new Blob(chunks, { type });
     if (!blob.size) throw new Error('التسجيل خرج فاضي — جرّب متصفح Chrome حديث.');
 
+    state.audioInFile = !!narr;
     state.blob = blob;
     const ext = type.includes('mp4') ? 'mp4' : 'webm';
     const d = new Date();
@@ -1647,7 +1759,7 @@ function showResult() {
   $('#metaDur').textContent = fmtSec(m.duration);
   $('#metaRes').textContent = m.width + '×' + m.height;
   $('#audioNote').textContent = m.hasAudio
-    ? 'الصوت مدموج في الملف: تعليق صوتي فقط، بدون موسيقى.'
+    ? 'الصوت مدموج في الملف: تعليق صوتي فقط، بدون موسيقى. (الصوت بترميز Opus جوّه MP4 — المتصفح مش بيدعم تسجيل AAC.)'
     : 'الفيديو بدون موسيقى. التعليق الصوتي بيتقرأ بصوت الجهاز أثناء التسجيل، والملف المصدَّر فيديو (المتصفح مش بيسمح بتسجيل صوت محرك الجهاز داخل الملف).';
   $('#btnDownload').onclick = () => downloadBlob(state.blob, m.name);
   setView('result');
@@ -1827,6 +1939,44 @@ function initUI() {
     if (!TTS.arabic().length) { toast('مفيش صوت عربي على الجهاز'); return; }
     TTS.speak('أهلاً بيك في أوتو ريل، استوديو إنتاج الفيديو.');
   });
+
+  // EasyVoice
+  const syncTtsUI = () => {
+    $$('#ttsSeg button').forEach(b => b.classList.toggle('active', b.dataset.val === settings.tts.provider));
+    $('#cloudTtsBox').hidden = settings.tts.provider !== 'easyvoice';
+    $('#deviceBox').hidden = settings.tts.provider === 'easyvoice';
+    $('#proxyInput').value = settings.tts.proxy || '';
+    $('#evVoice').value = settings.tts.voice || 'ar_m1';
+    $('#evSpeed').value = settings.tts.speed || 1;
+    $('#evSpeedVal').textContent = Number(settings.tts.speed || 1).toFixed(1);
+  };
+  $$('#ttsSeg button').forEach(b => b.addEventListener('click', () => {
+    settings.tts.provider = b.dataset.val; saveSettings(); syncTtsUI();
+  }));
+  $('#proxyInput').addEventListener('change', e => {
+    settings.tts.proxy = e.target.value.trim(); saveSettings();
+    toast(settings.tts.proxy ? 'تم حفظ رابط الوسيط' : 'تم مسح رابط الوسيط');
+  });
+  $('#evVoice').addEventListener('change', e => { settings.tts.voice = e.target.value; saveSettings(); });
+  $('#evSpeed').addEventListener('input', e => {
+    settings.tts.speed = parseFloat(e.target.value);
+    $('#evSpeedVal').textContent = settings.tts.speed.toFixed(1);
+    saveSettings();
+  });
+  $('#btnTestCloud').addEventListener('click', async () => {
+    const out = $('#cloudTestOut');
+    out.innerHTML = '<p class="hint">بيولّد جملة قصيرة…</p>';
+    try {
+      const ab = await fetchSceneAudio('أهلاً بيك في أوتو ريل، استوديو إنتاج الفيديو.', settings.tts.voice || 'ar_m1', Number(settings.tts.speed) || 1);
+      const blob = new Blob([ab], { type: 'audio/mpeg' });
+      out.innerHTML = '<div class="audio-test"><audio controls autoplay src="' + URL.createObjectURL(blob) + '"></audio></div>';
+      toast('✓ رجع ملف صوت فعلي (' + fmtBytes(blob.size) + ')');
+    } catch (e) {
+      out.innerHTML = '<p class="hint">✗ ' + esc(e && e.message ? e.message : 'فشل') + '</p>';
+      toast('✗ ' + (e && e.message ? e.message : 'فشل'), 5000);
+    }
+  });
+  syncTtsUI();
 
   // الشيت
   $('#btnSettings').addEventListener('click', openSheet);
