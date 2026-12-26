@@ -1062,31 +1062,40 @@ class Renderer {
   }
 
   /* ---------------- text ---------------- */
-  layout(ctx, text, font, maxW) {
+  layout(ctx, text, font, maxW, emphSet) {
     ctx.font = font;
-    const space = ctx.measureText(' ').width;
+    const fsize = parseFloat((font.match(/(\d+)px/) || [0, 60])[1]);
+    const space = ctx.measureText(' ').width + fsize * 0.06;
     const words = String(text).split(/\s+/).filter(Boolean);
     const lines = [];
     let cur = [], curW = 0;
     for (const w of words) {
-      const ww = ctx.measureText(w).width;
+      const raw = ctx.measureText(w).width;
+      const emph = !!(emphSet && emphSet.has(stripTashkeel(w).replace(/[.,!؟?…"«»]/g, '')));
+      const ww = raw * (emph ? 1.22 : 1);
       if (cur.length && curW + space + ww > maxW) { lines.push({ words: cur, width: curW }); cur = []; curW = 0; }
-      cur.push({ w, width: ww });
+      cur.push({ w, width: ww, raw, emph });
       curW = cur.length === 1 ? ww : curW + space + ww;
     }
     if (cur.length) lines.push({ words: cur, width: curW });
     return { lines, space };
   }
 
-  fitText(ctx, text, maxW, maxLines, maxSize, minSize, weight) {
-    for (let size = maxSize; size >= minSize; size -= 4) {
+  fitText(ctx, text, maxW, maxLines, maxSize, minSize, weight, maxHeight, emphSet) {
+    const tryFit = (size) => {
       const font = fontOf(weight, size);
-      const { lines, space } = this.layout(ctx, text, font, maxW);
-      if (lines.length <= maxLines) return { size, font, lines, space };
+      const r = this.layout(ctx, text, font, maxW, emphSet);
+      const h = r.lines.length * size * 1.30;
+      if (r.lines.length <= maxLines && (!maxHeight || h <= maxHeight)) return { size, font, lines: r.lines, space: r.space };
+      return null;
+    };
+    for (let size = maxSize; size >= minSize; size -= 4) {
+      const ok = tryFit(size);
+      if (ok) return ok;
     }
-    const font = fontOf(weight, minSize);
-    const { lines, space } = this.layout(ctx, text, font, maxW);
-    return { size: minSize, font, lines, space };
+    const f = fontOf(weight, minSize);
+    const r = this.layout(ctx, text, f, maxW, emphSet);
+    return { size: minSize, font: f, lines: r.lines, space: r.space };
   }
 
   drawSceneText(ctx, scene, local, idx) {
@@ -1094,16 +1103,16 @@ class Renderer {
     const W = VW;
     const isOutro = scene.type === 'outro';
     const maxW = W * 0.845;
-    const zoneCenter = isOutro ? this.VH * 0.30 : this.VH * 0.205;
+    const zoneCenter = isOutro ? this.VH * 0.30 : this.VH * 0.215;
     const weight = 900;
+    const emphSet = new Set((scene.emphasis || []).map(e => stripTashkeel(String(e)).replace(/[.,!؟?…"«»]/g, '')));
+    const maxH = Math.max(220, (this.stageTop - 110) * 1.05);
 
-    // حجم تلقائي: أكبر حجم يخلي النص سطرين بالكتير
-    const fit = this.fitText(ctx, scene.text, maxW, 3, 136, 50, weight);
+    // أكبر حجم يخلي النص 3 سطور بالكتير وجوّه المنطقة المسموحة
+    const fit = this.fitText(ctx, scene.text, maxW, 3, 136, 50, weight, maxH, emphSet);
     const lineH = fit.size * 1.30;
     const totalH = fit.lines.length * lineH;
     let y = zoneCenter - totalH / 2 + lineH / 2;
-
-    const emphSet = new Set((scene.emphasis || []).map(e => stripTashkeel(String(e)).replace(/[.,!؟?…"«»]/g, '')));
 
     // توقيت الكلمات: من الـTTS الحقيقي لو متاح، وإلا توزيع تناسبي
     const allWords = fit.lines.reduce((a, l) => a.concat(l.words), []);
@@ -1129,9 +1138,9 @@ class Renderer {
         const appear = starts[wi] || 0;
         const p = clamp((local - appear) / 0.34, 0, 1);
         if (p > 0) {
-          const isEmph = emphSet.has(stripTashkeel(word.w).replace(/[.,!؟?…"«»]/g, ''));
+          const isEmph = word.emph;
           const e = easeOutCubic(p);
-          const sc = (0.9 + 0.1 * easeOutBack(p)) * (isEmph ? 1.2 : 1);
+          const sc = (0.94 + 0.06 * easeOutBack(p)) * (isEmph ? 1.22 : 1);
           const dy = (1 - e) * 22;
           ctx.save();
           ctx.globalAlpha = clamp(p * 1.6, 0, 1);
