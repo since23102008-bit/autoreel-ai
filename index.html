@@ -293,6 +293,7 @@ input[type=range]{width:100%;accent-color:var(--violet);margin:6px 0 2px}
       <span>تحميل الفيديو</span>
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg>
     </button>
+    <button class="ghost" id="btnDownloadWebm" type="button" hidden>تحميل نسخة WebM (توافق أعلى على أندرويد)</button>
     <div class="row2">
       <button class="ghost" id="btnSrt" type="button">ملف ترجمة SRT</button>
       <button class="ghost" id="btnAgain" type="button">اعمل واحد تاني</button>
@@ -463,7 +464,7 @@ const DEFAULTS = {
   rate: 0.95,
   voice: '',
   style: { preset: 'nightgold', font: 'tajawal', sceneMode: '3d', tone: 'calm' },
-  tts: { provider: 'easyvoice', proxy: 'https://autoreel-easyvoice.since23102008.workers.dev', voice: 'ar_m1', speed: 1 }
+  tts: { provider: 'easyvoice', proxy: 'https://autoreel-easyvoice.since23102008.workers.dev', voice: 'ar_m1', speed: 1, token: '6522bde1288c45df1593a92178dfec4e' }
 };
 function loadSettings() {
   try {
@@ -1459,6 +1460,42 @@ function canvasSize(q) {
   return { W: W - (W % 2), H: H - (H % 2) };
 }
 
+/** يقرأ نوع الصوت الحقيقي من moov/stsd في ملف MP4 (Opus ولا mp4a) */
+async function mp4AudioCodec(blob) {
+  try {
+    const head = new Uint8Array(await blob.slice(0, Math.min(blob.size, 4 * 1024 * 1024)).arrayBuffer());
+    const dv = new DataView(head.buffer);
+    const fcc = o => String.fromCharCode(head[o], head[o + 1], head[o + 2], head[o + 3]);
+    const boxes = (start, end) => {
+      const out = []; let off = start;
+      while (off + 8 <= end) {
+        let size = dv.getUint32(off); const type = fcc(off + 4); let hdr = 8;
+        if (size === 1) { size = Number(dv.getBigUint64(off + 8)); hdr = 16; }
+        else if (size === 0) size = end - off;
+        if (size < 8) break;
+        out.push({ type, start: off + hdr, end: off + size });
+        off += size;
+      }
+      return out;
+    };
+    const find = (l, t) => l.find(b => b.type === t);
+    const moov = find(boxes(0, head.length), 'moov');
+    if (!moov) return null;
+    for (const trak of boxes(moov.start, moov.end).filter(b => b.type === 'trak')) {
+      const mdia = find(boxes(trak.start, trak.end), 'mdia'); if (!mdia) continue;
+      const kids = boxes(mdia.start, mdia.end);
+      const hdlr = find(kids, 'hdlr');
+      if (!hdlr || fcc(hdlr.start + 8) !== 'soun') continue;
+      const minf = find(kids, 'minf'); if (!minf) continue;
+      const stbl = find(boxes(minf.start, minf.end), 'stbl'); if (!stbl) continue;
+      const stsd = find(boxes(stbl.start, stbl.end), 'stsd'); if (!stsd) continue;
+      const off = stsd.start + 8;
+      return fcc(off + 4);   // sample entry fourcc
+    }
+  } catch (e) { console.warn('mp4 parse failed', e); }
+  return null;
+}
+
 function downloadBlob(blob, name) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1487,11 +1524,16 @@ function fitDuration(scenes, target) {
 async function fetchSceneAudio(text, voice, speed) {
   const proxy = (settings.tts.proxy || '').trim().replace(/\/+$/, '');
   if (!proxy) throw new Error('مفيش رابط وسيط محفوظ');
+  const headers = { 'Content-Type': 'application/json' };
+  const token = (settings.tts.token || '').trim();
+  if (token) headers['x-ar-token'] = token;
   const r = await fetch(proxy, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ text, voice, speed })
   });
+  if (r.status === 401 || r.status === 403) throw new Error('الوسيط رفض الطلب (' + r.status + ') — التوكن مش مطابق');
+  if (r.status === 413) throw new Error('النص أطول من سقف الوسيط (413) — المشهد ده طويل، قصّره');
   if (!r.ok) {
     let msg = 'خطأ ' + r.status;
     try { const j = await r.json(); msg = (j.error && (j.error.message || j.error)) || j.message || msg; } catch (e) { }
@@ -1640,6 +1682,22 @@ async function createVideo() {
     rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
     const stoppedPromise = new Promise(resolve => { rec.onstop = resolve; });
     rec.start(400);
+
+    // نسخة WebM موازية لما يبقى فيه صوت: WebM+Opus بيتشغّل على أندرويد وكروم
+    let rec2 = null, chunks2 = [], stopped2 = null;
+    if (narr) {
+      const wm = ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm'].find(m => {
+        try { return MediaRecorder.isTypeSupported(m); } catch (e) { return false; }
+      });
+      if (wm) {
+        try {
+          rec2 = new MediaRecorder(stream, { mimeType: wm, videoBitsPerSecond: bitrate });
+          rec2.ondataavailable = e => { if (e.data && e.data.size) chunks2.push(e.data); };
+          stopped2 = new Promise(r2 => { rec2.onstop = r2; });
+          rec2.start(400);
+        } catch (e) { rec2 = null; }
+      }
+    }
     state.recording = true;
 
     const total = renderer.total;
@@ -1716,7 +1774,9 @@ async function createVideo() {
 
     /* ---------- 7: الإنهاء ---------- */
     if (rec.state !== 'inactive') rec.stop();
+    if (rec2 && rec2.state !== 'inactive') rec2.stop();
     await stoppedPromise;
+    if (stopped2) await stopped2;
     state.recording = false;
     stream.getTracks().forEach(t => t.stop());
 
@@ -1733,8 +1793,13 @@ async function createVideo() {
     const d = new Date();
     const name = 'autoreel-' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '-' + pad2(d.getHours()) + pad2(d.getMinutes()) + '.' + ext;
 
+    let audioCodec = null;
+    if (narr && ext === 'mp4') audioCodec = await mp4AudioCodec(blob);
+    state.blobWebm = (rec2 && chunks2.length) ? new Blob(chunks2, { type: 'video/webm' }) : null;
+    state.webmName = name.replace(/\.mp4$/, '.webm');
+
     state.meta = {
-      name, ext, mime: type, size: blob.size,
+      name, ext, mime: type, size: blob.size, audioCodec,
       duration: renderer.total, width: size.W, height: size.H,
       hasAudio: state.audioInFile, scenes: result.scenes, quality: q
     };
@@ -1764,13 +1829,23 @@ async function createVideo() {
 function showResult() {
   const m = state.meta;
   $('#resultVideo').src = URL.createObjectURL(state.blob);
-  $('#metaCodec').textContent = (m.ext === 'mp4' ? 'MP4 · H.264' : 'WebM · VP9/VP8');
+  $('#metaCodec').textContent = (m.ext === 'mp4' ? 'MP4 · H.264' : 'WebM · VP8/VP9') +
+    (m.hasAudio ? ' + ' + (m.audioCodec === 'Opus' ? 'Opus' : m.audioCodec === 'mp4a' ? 'AAC' : 'صوت') : '');
   $('#metaSize').textContent = fmtBytes(m.size);
   $('#metaDur').textContent = fmtSec(m.duration);
   $('#metaRes').textContent = m.width + '×' + m.height;
-  $('#audioNote').textContent = m.hasAudio
-    ? 'الصوت مدموج في الملف: تعليق صوتي فقط، بدون موسيقى. (الصوت بترميز Opus جوّه MP4 — المتصفح مش بيدعم تسجيل AAC.)'
-    : 'الفيديو بدون موسيقى. التعليق الصوتي بيتقرأ بصوت الجهاز أثناء التسجيل، والملف المصدَّر فيديو (المتصفح مش بيسمح بتسجيل صوت محرك الجهاز داخل الملف).';
+  const webmBtn = $('#btnDownloadWebm');
+  if (m.hasAudio && m.audioCodec === 'Opus' && state.blobWebm) {
+    $('#audioNote').textContent = 'الصوت جوّه الملف بترميز Opus داخل MP4 — ده بيتشغّل على كروم وVLC، لكن جاليري أندرويد ممكن مايشغّلش الصوت. زرار WebM تحت بيدي نسخة بنفس الصوت والصورة، ودي أضمن على أندرويد. الفيديو بدون موسيقى — تعليق صوتي فقط.';
+    webmBtn.hidden = false;
+    webmBtn.onclick = () => downloadBlob(state.blobWebm, state.webmName);
+  } else if (m.hasAudio) {
+    $('#audioNote').textContent = 'الصوت مدموج في الملف: تعليق صوتي فقط، بدون موسيقى.';
+    webmBtn.hidden = true;
+  } else {
+    $('#audioNote').textContent = 'الفيديو بدون موسيقى. التعليق الصوتي بيتقرأ بصوت الجهاز أثناء التسجيل، والملف المصدَّر فيديو (المتصفح مش بيسمح بتسجيل صوت محرك الجهاز داخل الملف).';
+    webmBtn.hidden = true;
+  }
   $('#btnDownload').onclick = () => downloadBlob(state.blob, m.name);
   setView('result');
 }
