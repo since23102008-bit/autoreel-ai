@@ -33,6 +33,7 @@
   --r:20px;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none !important}
 html,body{margin:0;padding:0}
 html{-webkit-text-size-adjust:100%}
 body{
@@ -2009,11 +2010,17 @@ function initUI() {
 
 /* ------------------------------------------------------------------ boot */
 (async function boot() {
+  // شبكة أمان: ممنوع لودر بلا نهاية تحت أي ظرف
+  const failSafe = setTimeout(() => { try { overlay(false); } catch (e) { } }, 6000);
+  window.addEventListener('error', () => { try { overlay(false); } catch (e) { } });
+  window.addEventListener('unhandledrejection', () => { try { overlay(false); } catch (e) { } });
   await loadFonts();
   initUI();
   refreshActive();
   renderVoices();
   if (!window.THREE) console.warn('three.js مش محمّل');
+  clearTimeout(failSafe);
+  overlay(false);
 })();
 
 })();
